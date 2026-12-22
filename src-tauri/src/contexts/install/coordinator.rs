@@ -623,6 +623,31 @@ mod artifact_projection_tests {
 
         assert_eq!(error.code(), "artifact_projection_stale");
     }
+
+    #[test]
+    fn runtime_hook_destinations_match_exact_surfaces_and_hook_directory_children() {
+        for destination in [
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".agents/hooks.json",
+            ".hermes/config.yaml",
+            ".hermes/harnesskit/hooks",
+            ".hermes/harnesskit/hooks/x/y.cjs",
+        ] {
+            assert!(is_runtime_hook_destination(destination), "{destination}");
+        }
+    }
+
+    #[test]
+    fn runtime_hook_destinations_reject_near_matches_and_skills() {
+        for destination in [
+            ".hermes/harnesskit/hooksx/a",
+            ".codex/hooks.json.bak",
+            ".agents/skills/foo/SKILL.md",
+        ] {
+            assert!(!is_runtime_hook_destination(destination), "{destination}");
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1033,7 +1058,11 @@ impl InstallCoordinator {
             overwrite: plan_touches_existing_destination(&target_root, &dry_plan),
             runtime_hooks: runtime_gates
                 .iter()
-                .any(|gate| gate.required_before_apply || gate.required_before_runtime),
+                .any(|gate| gate.required_before_apply || gate.required_before_runtime)
+                || dry_plan
+                    .artifacts
+                    .iter()
+                    .any(|artifact| is_runtime_hook_destination(&artifact.destination)),
         };
         let mut preview = project_preview(
             &preview_id,
@@ -1621,8 +1650,29 @@ fn project_artifact(artifact: &PlanArtifact) -> InstallPreviewArtifact {
     }
 }
 
+const RUNTIME_HOOK_SURFACES: &[(&str, &str, bool)] = &[
+    ("claude", ".claude/settings.json", false),
+    ("codex", ".codex/hooks.json", false),
+    ("antigravity", ".agents/hooks.json", false),
+    ("hermes", ".hermes/config.yaml", false),
+    ("hermes", ".hermes/harnesskit/hooks", true),
+];
+
+fn is_runtime_hook_destination(destination: &str) -> bool {
+    RUNTIME_HOOK_SURFACES
+        .iter()
+        .any(|(_, prefix, is_directory)| {
+            destination == *prefix
+                || (*is_directory
+                    && destination
+                        .strip_prefix(prefix)
+                        .is_some_and(|suffix| suffix.starts_with('/')))
+        })
+}
+
 fn runtime_gates(plan: &InstallPlan) -> Vec<InstallRuntimeGate> {
-    plan.activation_gates
+    let mut gates = plan
+        .activation_gates
         .iter()
         .filter_map(|value| {
             Some(InstallRuntimeGate {
@@ -1639,7 +1689,30 @@ fn runtime_gates(plan: &InstallPlan) -> Vec<InstallRuntimeGate> {
                     .unwrap_or(false),
             })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let hook_targets = plan
+        .artifacts
+        .iter()
+        .filter(|artifact| is_runtime_hook_destination(&artifact.destination))
+        .map(|artifact| artifact.target.clone())
+        .collect::<BTreeSet<_>>();
+    for target in hook_targets {
+        if gates.iter().any(|gate| {
+            gate.target == target && (gate.required_before_apply || gate.required_before_runtime)
+        }) {
+            continue;
+        }
+        gates.push(InstallRuntimeGate {
+            gate_id: format!("harnesskit.runtime-hook-approval.{target}"),
+            target,
+            safe_reason:
+                "Hook destination changes commands the tool runs; runtime hook approval is required."
+                    .to_string(),
+            required_before_apply: true,
+            required_before_runtime: true,
+        });
+    }
+    gates
 }
 
 fn plan_touches_existing_destination(target_root: &Path, plan: &InstallPlan) -> bool {
