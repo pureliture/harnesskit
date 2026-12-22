@@ -349,6 +349,28 @@ fn hook_artifact_requires_rust_derived_runtime_approval_without_planner_gate() {
 }
 
 #[test]
+fn blank_planner_gate_does_not_suppress_rust_hook_approval_gate() {
+    let fixture = Fixture::new();
+    let mut plan = hook_plan("dry-run");
+    plan.activation_gates = vec![json!({
+        "id": " ",
+        "target": "codex",
+        "reason": "inert fixture",
+        "required_before_apply": false,
+        "required_before_runtime": true
+    })];
+    let coordinator = coordinator(&fixture, Arc::new(FakePlanGenerator::with_plans([plan])));
+
+    let preview = coordinator.preview(fixture.input()).unwrap();
+
+    assert!(preview
+        .runtime_gates
+        .iter()
+        .any(|gate| { gate.gate_id == "harnesskit.runtime-hook-approval.codex" }));
+    assert!(preview.required_approvals.runtime_hooks);
+}
+
+#[test]
 fn confirmation_is_required_without_consuming_the_preview() {
     let fixture = Fixture::new();
     let generator = Arc::new(FakePlanGenerator::with_plans([

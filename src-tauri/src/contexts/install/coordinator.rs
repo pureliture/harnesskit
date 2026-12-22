@@ -1698,7 +1698,10 @@ fn runtime_gates(plan: &InstallPlan) -> Vec<InstallRuntimeGate> {
         .collect::<BTreeSet<_>>();
     for target in hook_targets {
         if gates.iter().any(|gate| {
-            gate.target == target && (gate.required_before_apply || gate.required_before_runtime)
+            !gate.gate_id.trim().is_empty()
+                && !gate.safe_reason.trim().is_empty()
+                && gate.target == target
+                && (gate.required_before_apply || gate.required_before_runtime)
         }) {
             continue;
         }
