@@ -49,6 +49,29 @@ fn exact_plan(mode: &str) -> InstallPlan {
     plan
 }
 
+fn hook_plan(mode: &str) -> InstallPlan {
+    let mut plan = exact_plan(mode);
+    let mut fixture_plan: serde_json::Value =
+        serde_json::from_str(&source("tests/fixtures/m5_install_plan_positive.json")).unwrap();
+    fixture_plan["install_contract_hash"] = json!(EMBEDDED_TARGET_CONTRACT_SHA256);
+    let fixture_plan: InstallPlan = serde_json::from_value(fixture_plan).unwrap();
+    plan.artifacts.extend(
+        fixture_plan
+            .artifacts
+            .into_iter()
+            .filter(|artifact| artifact.destination == ".codex/hooks.json"),
+    );
+    plan.runtime_surfaces.push(
+        fixture_plan
+            .runtime_surfaces
+            .into_iter()
+            .find(|surface| surface.target == "codex" && surface.path == ".codex/hooks.json")
+            .unwrap(),
+    );
+    plan.activation_gates = vec![];
+    plan
+}
+
 #[derive(Default)]
 struct FakePlanGenerator {
     plans: Mutex<VecDeque<InstallPlan>>,
@@ -288,6 +311,63 @@ fn preview_is_dry_run_only_and_persists_a_revision_bound_single_use_fingerprint(
         before_checkout
     );
     assert!(fs::read_dir(&fixture.target).unwrap().next().is_none());
+}
+
+#[test]
+fn hook_artifact_requires_rust_derived_runtime_approval_without_planner_gate() {
+    let fixture = Fixture::new();
+    let generator = Arc::new(FakePlanGenerator::with_plans([
+        hook_plan("dry-run"),
+        hook_plan("apply"),
+    ]));
+    let coordinator = coordinator(&fixture, generator);
+
+    let preview = coordinator.preview(fixture.input()).unwrap();
+
+    assert!(preview.required_approvals.runtime_hooks);
+    assert!(preview
+        .runtime_gates
+        .iter()
+        .any(|gate| gate.target == "codex"));
+
+    let error = coordinator
+        .apply(
+            &preview.preview_id,
+            InstallApprovals {
+                confirmed: true,
+                semantic_fingerprint: preview.fingerprint.clone(),
+                overwrite: true,
+                allow_runtime_hooks: false,
+                replace_managed: true,
+                adopt_management: true,
+            },
+        )
+        .unwrap_err();
+
+    assert_eq!(error.code(), "runtime_hook_approval_required");
+    assert!(fs::read_dir(&fixture.target).unwrap().next().is_none());
+}
+
+#[test]
+fn blank_planner_gate_does_not_suppress_rust_hook_approval_gate() {
+    let fixture = Fixture::new();
+    let mut plan = hook_plan("dry-run");
+    plan.activation_gates = vec![json!({
+        "id": " ",
+        "target": "codex",
+        "reason": "inert fixture",
+        "required_before_apply": false,
+        "required_before_runtime": true
+    })];
+    let coordinator = coordinator(&fixture, Arc::new(FakePlanGenerator::with_plans([plan])));
+
+    let preview = coordinator.preview(fixture.input()).unwrap();
+
+    assert!(preview
+        .runtime_gates
+        .iter()
+        .any(|gate| { gate.gate_id == "harnesskit.runtime-hook-approval.codex" }));
+    assert!(preview.required_approvals.runtime_hooks);
 }
 
 #[test]
