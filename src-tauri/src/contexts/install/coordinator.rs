@@ -452,6 +452,7 @@ mod artifact_projection_tests {
 
     use tempfile::tempdir;
 
+    use super::super::target_contract::RuntimeSurfaceKind;
     use super::*;
 
     enum AdversarialGeneration {
@@ -622,6 +623,60 @@ mod artifact_projection_tests {
         let error = adapter.generate_artifacts(&request).unwrap_err();
 
         assert_eq!(error.code(), "artifact_projection_stale");
+    }
+
+    #[test]
+    fn runtime_hook_surfaces_stay_congruent_with_embedded_target_contract() {
+        let contract = embedded_target_contract().unwrap();
+        let contract_surfaces = contract
+            .targets
+            .iter()
+            .flat_map(|target| {
+                target.runtime_surfaces.iter().map(|surface| {
+                    (
+                        target.id.as_str(),
+                        surface.prefix.as_str(),
+                        surface.kind == RuntimeSurfaceKind::Directory,
+                    )
+                })
+            })
+            .collect::<BTreeSet<_>>();
+        let hook_surfaces = RUNTIME_HOOK_SURFACES
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let non_hook_surfaces = BTreeSet::from([
+            ("project", ".harnesskit", true),
+            ("project", ".acli", true),
+            ("project", ".github/ISSUE_TEMPLATE", true),
+            ("project", "AGENTS.md", false),
+            ("project", "CLAUDE.md", false),
+            ("claude", ".claude/skills", true),
+            ("claude", ".claude/agents", true),
+            ("codex", ".agents/skills", true),
+            ("codex", ".agents/templates", true),
+            ("codex", ".codex/skills", true),
+            ("codex", ".codex/agents", true),
+            ("codex", ".codex/config.toml", false),
+            ("gemini", ".gemini/skills", true),
+            ("gemini", "GEMINI.md", false),
+            ("antigravity", ".agents/skills", true),
+            ("antigravity", ".agents/agents", true),
+            ("antigravity", ".gemini/config/skills", true),
+            ("antigravity-cli", ".agents/skills", true),
+            ("antigravity-cli", ".gemini/config/skills", true),
+        ]);
+
+        assert!(
+            hook_surfaces.is_disjoint(&non_hook_surfaces),
+            "hook and non-hook surface classifications overlap"
+        );
+        let mut classified_surfaces = hook_surfaces.clone();
+        classified_surfaces.extend(non_hook_surfaces);
+        assert_eq!(
+            classified_surfaces, contract_surfaces,
+            "runtime hook surface classification drifted from embedded target contract"
+        );
     }
 
     #[test]
